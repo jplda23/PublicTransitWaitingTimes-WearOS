@@ -1,4 +1,4 @@
-// Regenerates app/src/main/assets/stops.json from TML's live stops endpoint.
+// Regenerates app/src/main/assets/stops/lisbon.json from TML's live stops endpoint.
 //
 // Stop locations barely change, so the app bundles a snapshot instead of
 // downloading TML's full ~11 MB stops payload (with dozens of fields we
@@ -36,7 +36,7 @@ const CP_HEADERS = {
   "x-cp-connect-secret": "74bd06d5a2715c64c2f848c5cdb56e6b",
   "x-cp-connect-id": "1483ea620b920be6328dcf89e808937a",
 };
-const OUTPUT_PATH = path.join(__dirname, "..", "app", "src", "main", "assets", "stops.json");
+const OUTPUT_PATH = path.join(__dirname, "..", "app", "src", "main", "assets", "stops", "lisbon.json");
 
 // Metro de Lisboa's own station list (metrolisboa.pt/viajar/proximoscomboios) -
 // small and essentially static, so it's simplest to just inline it here rather

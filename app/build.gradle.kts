@@ -1,7 +1,21 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Per-developer API keys (e.g. Rejseplanen's, which is issued per requester and
+// not something to share via source control) live in secrets.properties, which
+// is gitignored. secrets.properties.example documents the expected keys - copy
+// it to secrets.properties and fill in your own values to build locally.
+val secretsProperties = Properties().apply {
+    val secretsFile = rootProject.file("secrets.properties")
+    if (secretsFile.exists()) {
+        secretsFile.inputStream().use { load(it) }
+    }
+}
+fun secret(key: String): String = secretsProperties.getProperty(key, "")
 
 android {
     namespace = "com.example.metrotimes"
@@ -19,6 +33,7 @@ android {
         versionCode = 1
         versionName = "1.0"
 
+        buildConfigField("String", "REJSEPLANEN_API_KEY", "\"${secret("REJSEPLANEN_API_KEY")}\"")
     }
 
     buildTypes {
@@ -35,6 +50,7 @@ android {
     useLibrary("wear-sdk")
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

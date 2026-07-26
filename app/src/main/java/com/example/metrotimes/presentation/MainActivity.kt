@@ -9,10 +9,15 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,7 +27,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
@@ -53,11 +64,13 @@ private const val METRO_REFRESH_INTERVAL_MS = 10_000L
 // How often to recalculate "minutes from now" using the local clock, between refreshes.
 private const val TICK_INTERVAL_MS = 1_000L
 private const val AVG_WALK_METERS_PER_MIN = 83.0 // ~5 km/h
-private const val NEARBY_STOP_COUNT = 15
+private const val NEARBY_STOP_COUNT = 8
 
 data class NearbyStopArrivals(
     val stop: Stop,
-    val stopType: StopType,
+    // A stop can be served by more than one mode (e.g. a Metro station that's
+    // also a bus stop right outside) - see ArrivalsRepository.typesForStop.
+    val stopTypes: Set<StopType>,
     val walkMinutes: Int,
     val arrivals: List<ArrivalInfo>,
     val isFavorite: Boolean
@@ -193,6 +206,10 @@ fun MetroNowApp(
         if (initial == UiState.PermissionDenied) return@LaunchedEffect
 
         acquireWakeLock()
+        // Detected once here, from the first GPS fix of the session, and reused for
+        // every refresh below - which city you're in essentially never changes
+        // mid-session, so there's no reason to re-detect it on every refresh cycle.
+        val cityId: String
         try {
             Log.d(TAG, "fetching initial location")
             val location = locationHelper.getCurrentLocation()
@@ -201,8 +218,15 @@ fun MetroNowApp(
                 return@LaunchedEffect
             }
 
+            val detectedCityId = stopRepository.detectCityId(location.latitude, location.longitude)
+            if (detectedCityId == null) {
+                uiState = UiState.Error("No stop data available.")
+                return@LaunchedEffect
+            }
+            cityId = detectedCityId
+
             val nearby = try {
-                stopRepository.nearestStops(location.latitude, location.longitude, NEARBY_STOP_COUNT)
+                stopRepository.nearestStops(cityId, location.latitude, location.longitude, NEARBY_STOP_COUNT)
             } catch (e: Exception) {
                 uiState = UiState.Error("Couldn't load stop data. Check connection.")
                 return@LaunchedEffect
@@ -240,7 +264,7 @@ fun MetroNowApp(
                 Log.d(TAG, "refresh: fetching location")
                 val freshLocation = locationHelper.getCurrentLocation() ?: continue
                 val freshNearby = try {
-                    stopRepository.nearestStops(freshLocation.latitude, freshLocation.longitude, NEARBY_STOP_COUNT)
+                    stopRepository.nearestStops(cityId, freshLocation.latitude, freshLocation.longitude, NEARBY_STOP_COUNT)
                 } catch (e: Exception) {
                     continue
                 }
@@ -274,17 +298,23 @@ fun MetroNowApp(
 
             val current = uiState
             if (current !is UiState.Ready) continue
-            val metroStops = current.stops.filter { it.stopType == StopType.METRO }
+            val metroStops = current.stops.filter { StopType.METRO in it.stopTypes }
             if (metroStops.isEmpty()) continue
 
             try {
-                val freshArrivals = arrivalsRepository.getArrivalsForStops(metroStops.map { it.stop })
+                // onlyType = METRO: a stop that's also a bus stop shouldn't drag in a
+                // full bus-feed fetch on this fast 10s cadence - see getArrivalsForStops.
+                val freshArrivals = arrivalsRepository.getArrivalsForStops(metroStops.map { it.stop }, onlyType = StopType.METRO)
                 val latest = uiState
                 if (latest !is UiState.Ready) continue
                 uiState = UiState.Ready(
                     latest.stops.map { nsa ->
-                        if (nsa.stopType == StopType.METRO) {
-                            nsa.copy(arrivals = freshArrivals[nsa.stop] ?: nsa.arrivals)
+                        if (StopType.METRO in nsa.stopTypes) {
+                            // Metro arrivals only, from this fetch, need replacing - any
+                            // bus/train arrivals already merged into nsa.arrivals from the
+                            // last full refresh must be kept, not dropped.
+                            val keptNonMetro = nsa.arrivals.filter { it.type != StopType.METRO }
+                            nsa.copy(arrivals = keptNonMetro + (freshArrivals[nsa.stop] ?: emptyList()))
                         } else {
                             nsa
                         }
@@ -313,8 +343,13 @@ fun MetroNowApp(
                     onSearchClick = { showSearch = true }
                 )
             } else {
+                // Search is scoped to whichever city your nearest stops are
+                // currently in - reuses uiState rather than tracking a second
+                // copy of "current location" just for this.
+                val cityId = (uiState as? UiState.Ready)?.stops?.firstOrNull()?.stop?.city
                 SearchScreen(
                     stopRepository = stopRepository,
+                    cityId = cityId,
                     favoriteIds = favoriteIds,
                     onToggleFavorite = toggleFavorite
                 )
@@ -362,17 +397,21 @@ private fun MainScreen(
                             }
                         }
                         favorites.forEach { nearbyStop ->
-                            item { StopNameToggle(nearbyStop, onToggleFavorite) }
-                            item {
-                                Text("${stopTypeLabel(nearbyStop.stopType)} · ${nearbyStop.walkMinutes} min walk")
-                            }
+                            item { StopHeader(nearbyStop, onToggleFavorite) }
                             if (nearbyStop.arrivals.isEmpty()) {
-                                item { Text("No upcoming arrivals found") }
+                                item {
+                                    Text(
+                                        "No upcoming arrivals found",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             } else {
                                 items(nearbyStop.arrivals) { arrival ->
-                                    ArrivalRow(arrival, nearbyStop.stopType, nowEpochSeconds)
+                                    ArrivalRow(arrival, nowEpochSeconds)
                                 }
                             }
+                            item { StopDivider() }
                         }
                     }
                     if (nearby.isNotEmpty()) {
@@ -382,17 +421,21 @@ private fun MainScreen(
                             }
                         }
                         nearby.forEach { nearbyStop ->
-                            item { StopNameToggle(nearbyStop, onToggleFavorite) }
-                            item {
-                                Text("${stopTypeLabel(nearbyStop.stopType)} · ${nearbyStop.walkMinutes} min walk")
-                            }
+                            item { StopHeader(nearbyStop, onToggleFavorite) }
                             if (nearbyStop.arrivals.isEmpty()) {
-                                item { Text("No upcoming arrivals found") }
+                                item {
+                                    Text(
+                                        "No upcoming arrivals found",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             } else {
                                 items(nearbyStop.arrivals) { arrival ->
-                                    ArrivalRow(arrival, nearbyStop.stopType, nowEpochSeconds)
+                                    ArrivalRow(arrival, nowEpochSeconds)
                                 }
                             }
+                            item { StopDivider() }
                         }
                     }
                 }
@@ -401,12 +444,42 @@ private fun MainScreen(
     }
 }
 
+/** Centered station name (tap to toggle favorite) plus its type/walk-time line, in place of the old pill-button + separate text. */
 @Composable
-private fun StopNameToggle(nearbyStop: NearbyStopArrivals, onToggleFavorite: (String) -> Unit) {
+private fun StopHeader(nearbyStop: NearbyStopArrivals, onToggleFavorite: (String) -> Unit) {
     val star = if (nearbyStop.isFavorite) "★" else "☆"
-    OutlinedButton(onClick = { onToggleFavorite(nearbyStop.stop.id) }) {
-        Text("$star ${nearbyStop.stop.name}", style = MaterialTheme.typography.titleMedium)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggleFavorite(nearbyStop.stop.uniqueId) }
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            "$star ${nearbyStop.stop.name}",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            "${stopTypesLabel(nearbyStop.stopTypes)} · ${nearbyStop.walkMinutes} min walk",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center
+        )
     }
+}
+
+/** A thin line separating one station's block from the next, replacing the old pill-button's own visual boundary. */
+@Composable
+private fun StopDivider() {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+            .height(1.dp)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f))
+    )
 }
 
 private fun stopTypeLabel(stopType: StopType): String = when (stopType) {
@@ -417,23 +490,52 @@ private fun stopTypeLabel(stopType: StopType): String = when (stopType) {
     StopType.UNKNOWN -> "Stop"
 }
 
+/** Joins every applicable type for a stop served by more than one mode, e.g. "Bus, Metro". */
+private fun stopTypesLabel(stopTypes: Set<StopType>): String =
+    stopTypes.joinToString(", ") { stopTypeLabel(it) }
+
 @Composable
-private fun ArrivalRow(arrival: ArrivalInfo, stopType: StopType, nowEpochSeconds: Long) {
-    val secondsLeft = (arrival.arrivalEpochSeconds - nowEpochSeconds).coerceAtLeast(0)
-    val timeText = if (stopType == StopType.METRO) {
+private fun ArrivalRow(arrival: ArrivalInfo, nowEpochSeconds: Long) {
+    val secondsUntil = arrival.arrivalEpochSeconds - nowEpochSeconds
+    // Each arrival already carries its own type (set by whichever provider
+    // produced it), so this uses that directly rather than the stop's - a stop
+    // with mixed bus+metro arrivals needs each row formatted by its own kind.
+    val timeText = if (secondsUntil <= 0) {
+        // Kept on screen a while past its scheduled time (see the staleness
+        // filter in each provider) rather than disappearing the instant it's
+        // technically due - "Arrived" instead of a confusing "0:00"/"0 min".
+        "Arrived"
+    } else if (arrival.type == StopType.METRO) {
         // Metro's own live page shows mm'ss'' precision, and its API already
         // returns exact seconds-until-arrival, so use the same precision here
         // instead of rounding it away.
-        val m = secondsLeft / 60
-        val s = secondsLeft % 60
+        val m = secondsUntil / 60
+        val s = secondsUntil % 60
         "$m:${s.toString().padStart(2, '0')}"
     } else {
-        val minutesLeft = (secondsLeft / 60.0).roundToInt()
-        "$minutesLeft min"
+        val minutesLeft = (secondsUntil / 60.0).roundToInt()
+        if (minutesLeft >= 60) {
+            val hours = minutesLeft / 60
+            val mins = minutesLeft % 60
+            "${hours}h ${mins.toString().padStart(2, '0')}min"
+        } else {
+            "$minutesLeft min"
+        }
     }
     val destinationSuffix = arrival.destination?.let { " → $it" } ?: ""
     Text(
-        "${arrival.line}$destinationSuffix: $timeText",
+        buildAnnotatedString {
+            // Line/route bolded so it's the first thing that catches your eye
+            // scanning down the list; the countdown gets the theme's accent
+            // color too, since "how long until it gets here" is the one
+            // number that actually matters on this screen.
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(arrival.line) }
+            append(destinationSuffix)
+            append(": ")
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)) {
+                append(timeText)
+            }
+        },
         modifier = Modifier.padding(vertical = 2.dp)
     )
 }
@@ -441,7 +543,7 @@ private fun ArrivalRow(arrival: ArrivalInfo, stopType: StopType, nowEpochSeconds
 /**
  * Merges GPS-nearest stops with favorited stops (which may be far away and
  * outside [nearby] entirely), computing distance for favorites the same way
- * nearestStops does. Dedups by stop id - a favorite that's already among the
+ * nearestStops does. Dedups by uniqueId - a favorite that's already among the
  * nearest stops isn't listed twice.
  */
 private fun mergeFavorites(
@@ -453,7 +555,7 @@ private fun mergeFavorites(
 ): List<Pair<Stop, Double>> {
     val favoriteStops = favoriteIds.mapNotNull { id -> stopRepository.stopById(id) }
         .map { it to CombinedStopRepository.haversineMeters(lat, lon, it.lat, it.lon) }
-    return (favoriteStops + nearby).distinctBy { it.first.id }
+    return (favoriteStops + nearby).distinctBy { it.first.uniqueId }
 }
 
 private suspend fun fetchReadyState(
@@ -469,10 +571,10 @@ private suspend fun fetchReadyState(
         stops.map { (stop, distanceMeters) ->
             NearbyStopArrivals(
                 stop = stop,
-                stopType = arrivalsRepository.typeForStop(stop),
+                stopTypes = arrivalsRepository.typesForStop(stop),
                 walkMinutes = (distanceMeters / AVG_WALK_METERS_PER_MIN).roundToInt().coerceAtLeast(1),
                 arrivals = arrivalsByStop[stop] ?: emptyList(),
-                isFavorite = stop.id in favoriteIds
+                isFavorite = stop.uniqueId in favoriteIds
             )
         }
     )

@@ -1,4 +1,4 @@
-package com.example.metrotimes.presentation
+package com.example.metrotimes.presentation.lisbon
 
 import android.content.Context
 import org.json.JSONObject
@@ -8,7 +8,7 @@ import org.json.JSONObject
  * a bundled lookup built from TML's lines endpoint (see scripts/build_lines_asset.js).
  * Falls back to the raw trip_id if the code can't be resolved.
  */
-class LineLookup(private val context: Context) {
+class LisbonLineLookup(private val context: Context) {
 
     // "[agencyId]lineCode" -> readable short_name, e.g. "[41]1001" -> "1001", "[2]D" -> "Vm",
     // "[1]203" -> "783" (a line's own internal number is NOT always its public-facing

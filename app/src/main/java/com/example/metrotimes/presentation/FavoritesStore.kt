@@ -3,9 +3,9 @@ package com.example.metrotimes.presentation
 import android.content.Context
 
 /**
- * Persists the user's favorited stop ids (Stop.id) locally. A favorite stop
- * always shows in the main list regardless of distance, in addition to the
- * nearest-N stops.
+ * Persists the user's favorited stop uniqueIds (Stop.uniqueId, not the raw
+ * per-city Stop.id - see Stop.kt) locally. A favorite stop always shows in the
+ * main list regardless of distance, in addition to the nearest-N stops.
  */
 class FavoritesStore(context: Context) {
 

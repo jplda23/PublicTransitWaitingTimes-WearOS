@@ -1,4 +1,4 @@
-package com.example.metrotimes.presentation
+package com.example.metrotimes.presentation.lisbon
 
 import android.util.JsonReader
 import android.util.Log
@@ -32,27 +32,7 @@ class TmlApiClient {
 
     companion object {
         private const val TRIP_UPDATES_URL = "https://go.tmlmobilidade.pt/hub/api/v1/realtime/trip-updates/gtfs"
-
-        // agency_id -> transport mode, confirmed by inspecting live data:
-        // exactly 4 lines under "2" with stop codes matching real Metro
-        // station abbreviations (EC=Encarnação, MO=Moscavide, SS=São
-        // Sebastião); "1" line numbers match real Carris bus routes; "3"
-        // pattern_ids are named Sintra/Azambuja/Sado, matching CP train lines.
-        private val AGENCY_TYPE_MAP = mapOf(
-            "1" to StopType.BUS,
-            "2" to StopType.METRO,
-            "3" to StopType.TRAIN,
-            "4" to StopType.FERRY,
-            "41" to StopType.BUS,
-            "42" to StopType.BUS,
-            "43" to StopType.BUS,
-            "44" to StopType.BUS
-        )
     }
-
-    /** Maps a stop's agency_ids to a transport mode, using the first one we recognize. */
-    fun stopTypeForAgencyIds(agencyIds: List<String>): StopType =
-        agencyIds.firstNotNullOfOrNull { AGENCY_TYPE_MAP[it] } ?: StopType.UNKNOWN
 
     /**
      * Downloads the full trip-updates feed (all active trips region-wide) ONCE and

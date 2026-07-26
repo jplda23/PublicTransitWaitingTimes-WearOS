@@ -1,4 +1,4 @@
-package com.example.metrotimes.presentation
+package com.example.metrotimes.presentation.lisbon
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +37,17 @@ class CpApiClient {
         private const val CONNECT_ID = "1483ea620b920be6328dcf89e808937a"
         private val DATE_FORMAT = DateTimeFormatter.ISO_LOCAL_DATE
         private val ZONE = ZoneId.of("Europe/Lisbon")
+
+        // CP lists a service day's early-morning trains (e.g. "00:15") against
+        // that same calendar date even when checked late at night - confirmed by
+        // comparing live responses for real stations against the current time:
+        // anchoring "00:15" to today's date while it's 23:00 today computes a
+        // timestamp 23 hours in the PAST, not the few minutes from now it
+        // actually is, and the staleness filter downstream then (correctly, by
+        // its own logic) throws it away. No real train is ever legitimately
+        // this many hours late, so treat it as tonight/tomorrow instead.
+        private const val ROLLOVER_THRESHOLD_SECONDS = 12 * 3600L
+        private const val ONE_DAY_SECONDS = 24 * 3600L
     }
 
     /** Fetches today's remaining stops for [stationCode] (CP's own code, e.g. "94-31039"). */
@@ -67,20 +78,31 @@ class CpApiClient {
                 val root = JSONObject(body)
                 val stops = root.optJSONArray("stationStops") ?: return@withContext emptyList()
 
+                val nowEpochSeconds = System.currentTimeMillis() / 1000
                 val results = mutableListOf<CpArrival>()
                 for (i in 0 until stops.length()) {
                     val stop = stops.getJSONObject(i)
                     // Prefer departure (when you'd board here); fall back to arrival
                     // for trains that terminate at this stop with nowhere further to go.
-                    val timeString = stop.optString("departureTime", null) ?: stop.optString("arrivalTime", null) ?: continue
+                    // NOTE: org.json's optString(key, fallback) only uses the fallback
+                    // when the key is *absent* - if it's present but JSON null (which CP's
+                    // real responses often are, for whichever of these two doesn't apply
+                    // to a given train), it returns the literal text "null" instead, which
+                    // then crashed LocalTime.parse below. optStringOrNull treats "present
+                    // but null" the same as "absent", same as the isNull check just below
+                    // already does for "delay".
+                    val timeString = stop.optStringOrNull("departureTime") ?: stop.optStringOrNull("arrivalTime") ?: continue
                     val delayMinutes = if (stop.isNull("delay")) 0 else stop.optInt("delay")
 
-                    val epoch = today.atTime(LocalTime.parse(timeString))
+                    var epoch = today.atTime(LocalTime.parse(timeString))
                         .plusMinutes(delayMinutes.toLong())
                         .atZone(ZONE).toEpochSecond()
+                    if (epoch < nowEpochSeconds - ROLLOVER_THRESHOLD_SECONDS) {
+                        epoch += ONE_DAY_SECONDS
+                    }
 
-                    val destination = stop.optJSONObject("trainDestination")?.optString("designation") ?: continue
-                    val service = stop.optJSONObject("trainService")?.optString("designation") ?: "Comboio"
+                    val destination = stop.optJSONObject("trainDestination")?.optStringOrNull("designation") ?: continue
+                    val service = stop.optJSONObject("trainService")?.optStringOrNull("designation") ?: "Comboio"
                     val trainNumber = stop.optInt("trainNumber")
 
                     results.add(CpArrival(epoch, destination, service, trainNumber))
@@ -94,4 +116,8 @@ class CpApiClient {
                 connection.disconnect()
             }
         }
+
+    /** org.json's optString(key, fallback) only falls back when [key] is absent, not when present-but-JSON-null - this treats both the same. */
+    private fun JSONObject.optStringOrNull(key: String): String? =
+        if (isNull(key)) null else optString(key, null)
 }

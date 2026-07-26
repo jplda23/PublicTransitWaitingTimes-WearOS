@@ -37,6 +37,7 @@ private const val MAX_RESULTS = 30
 @Composable
 fun SearchScreen(
     stopRepository: CombinedStopRepository,
+    cityId: String?,
     favoriteIds: Set<String>,
     onToggleFavorite: (String) -> Unit
 ) {
@@ -45,8 +46,11 @@ fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
-        allStops = stopRepository.allStops()
+    LaunchedEffect(cityId) {
+        // cityId is only null for the brief window before the first GPS fix -
+        // if it's already known by the time this screen opens, re-running on
+        // a (rare) later change is harmless since allStops() is itself cached.
+        allStops = cityId?.let { stopRepository.allStops(it) } ?: emptyList()
         focusRequester.requestFocus()
         keyboardController?.show()
     }
@@ -83,9 +87,9 @@ fun SearchScreen(
                 item { Text("No matching stations") }
             }
             items(results) { stop ->
-                val star = if (stop.id in favoriteIds) "★" else "☆"
+                val star = if (stop.uniqueId in favoriteIds) "★" else "☆"
                 OutlinedButton(
-                    onClick = { onToggleFavorite(stop.id) },
+                    onClick = { onToggleFavorite(stop.uniqueId) },
                     modifier = Modifier.padding(vertical = 2.dp)
                 ) {
                     Text("$star ${stop.name}")
